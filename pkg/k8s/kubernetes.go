@@ -661,15 +661,21 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 	var netperfVmDataPorts []int32
 	var err error
 
-	// Build SR-IOV resource requests if needed
-	var sriovResources corev1.ResourceList
+	// Build extended resource requests (SR-IOV VFs, GPUs)
+	var extendedResources corev1.ResourceList
 	if s.SriovNetwork != "" {
-		sriovResources = corev1.ResourceList{
+		extendedResources = corev1.ResourceList{
 			corev1.ResourceName("openshift.io/" + s.SriovNetwork): resource.MustParse("1"),
 		}
 	}
 	if len(s.Compute) > 0 {
 		log.Infof("🧮 Benchmark containers request and are limited to cpu=%s memory=%s (Guaranteed QoS)", s.Compute.Cpu(), s.Compute.Memory())
+	}
+	if s.UseCuda != "" {
+		if extendedResources == nil {
+			extendedResources = corev1.ResourceList{}
+		}
+		extendedResources[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("1")
 	}
 
 	// Schedule pods to nodes with role worker=, but not nodes with infra= and workload=
@@ -707,7 +713,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			Port:               NetperfServerCtlPort,
 			Compute:            s.Compute,
 			NetworkAnnotations: networkAnnotations,
-			ResourceRequests:   sriovResources,
+			ResourceRequests:   extendedResources,
 			Privileged:         s.Privileged,
 			Annotations:        s.Annotations,
 			WorkloadLabels:     s.Labels,
@@ -800,7 +806,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			Port:               NetperfServerCtlPort,
 			Compute:            s.Compute,
 			NetworkAnnotations: networkAnnotations,
-			ResourceRequests:   sriovResources,
+			ResourceRequests:   extendedResources,
 			Privileged:         s.Privileged,
 			Annotations:        s.Annotations,
 			WorkloadLabels:     s.Labels,
@@ -983,7 +989,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		Port:               NetperfServerCtlPort,
 		Compute:            s.Compute,
 		NetworkAnnotations: networkAnnotations,
-		ResourceRequests:   sriovResources,
+		ResourceRequests:   extendedResources,
 		Privileged:         s.Privileged,
 		Annotations:        s.Annotations,
 		WorkloadLabels:     s.Labels,
@@ -1163,7 +1169,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		Port:               NetperfServerCtlPort,
 		Compute:            s.Compute,
 		NetworkAnnotations: networkAnnotations,
-		ResourceRequests:   sriovResources,
+		ResourceRequests:   extendedResources,
 		Privileged:         s.Privileged,
 		Annotations:        s.Annotations,
 		WorkloadLabels:     s.Labels,
