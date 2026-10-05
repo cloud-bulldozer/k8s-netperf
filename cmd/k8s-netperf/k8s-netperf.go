@@ -89,6 +89,7 @@ var (
 	privileged        bool
 	annotations       []string
 	workloadLabels    []string
+	runtimeClass      string
 )
 
 var rootCmd = &cobra.Command{
@@ -126,6 +127,9 @@ var rootCmd = &cobra.Command{
 		}
 		if cmd.Flags().Changed("image") && !pod && serverIPAddr == "" {
 			log.Warn("⚠️  --image only applies to benchmark pods; VM workloads use --vm-image")
+		}
+		if err := validateRuntimeClass(runtimeClass, cmd.Flags().Changed("runtime-class"), pod, hostNetOnly); err != nil {
+			log.Fatal(err)
 		}
 
 		if !uperf && !netperf && !iperf3 && !ibWriteBwEnabled {
@@ -311,6 +315,7 @@ var rootCmd = &cobra.Command{
 			Privileged:      privileged,
 			Annotations:     workloadAnnotations,
 			Labels:          labels,
+			RuntimeClass:    runtimeClass,
 		}
 		if serverIPAddr != "" {
 			s.ExternalServer = true
@@ -779,6 +784,23 @@ func validateImage(image string) error {
 	return nil
 }
 
+// validateRuntimeClass validates that a RuntimeClass selection applies to pod-network workloads only.
+func validateRuntimeClass(runtimeClass string, runtimeClassSet bool, pod bool, hostNetOnly bool) error {
+	if !runtimeClassSet {
+		return nil
+	}
+	if strings.TrimSpace(runtimeClass) == "" {
+		return fmt.Errorf("--runtime-class requires a non-empty value for pod workloads")
+	}
+	if !pod {
+		return fmt.Errorf("--runtime-class applies to pod workloads; --pod=false disables pod execution")
+	}
+	if hostNetOnly {
+		return fmt.Errorf("--runtime-class cannot be used with --hostNet; runtime classes apply only to pod-network workloads")
+	}
+	return nil
+}
+
 func parseLabels(values []string) (map[string]string, error) {
 	labels := make(map[string]string, len(values))
 	for _, value := range values {
@@ -1220,6 +1242,7 @@ func main() {
 	rootCmd.Flags().BoolVar(&privileged, "privileged", false, "Run pods with privileged security context (default false)")
 	rootCmd.Flags().StringArrayVar(&annotations, "annotation", nil, "Add KEY=VALUE annotation to benchmark pods and VMIs (repeatable)")
 	rootCmd.Flags().StringArrayVar(&workloadLabels, "label", nil, "Add KEY=VALUE label to benchmark pods and VMIs (repeatable)")
+	rootCmd.Flags().StringVar(&runtimeClass, "runtime-class", "", "RuntimeClass for benchmark pods")
 	rootCmd.Flags().SortFlags = false
 	if err := rootCmd.Execute(); err != nil {
 		log.Fatal(err)
