@@ -67,7 +67,7 @@ For detailed documentation, please refer to the following guides:
 - **Pinned benchmark image**: `--image repo@sha256:...` runs one known image for a whole campaign, recorded in results as `requestedPodImage` ([details](docs/advanced-usage.md#pinning-the-benchmark-image))
 - **Bounded pod startup**: `--ready-timeout` (default 10m) fails a run whose benchmark pods never become ready and says why ([details](docs/setup.md#flag-details))
 - **Pass/fail validation**: Automated performance regression detection
-- **Result archiving**: CSV export and OpenSearch integration
+- **Result archiving**: CSV export and OpenSearch integration, including the smallest TCP MSS of netperf tests as `minTransportMSS` ([details](docs/output-and-results.md#tcp-mss))
 - **Prometheus integration**: System metrics collection during tests
 
 ## Contributing

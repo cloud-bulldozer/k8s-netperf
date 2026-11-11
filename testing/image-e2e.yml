@@ -1,0 +1,14 @@
+---
+tests:
+  - TCPStream:
+    parallelism: 1
+    profile: "TCP_STREAM"
+    duration: 10
+    samples: 1
+    messagesize: 1024
+  - UDPStream:
+    parallelism: 1
+    profile: "UDP_STREAM"
+    duration: 10
+    samples: 1
+    messagesize: 1024

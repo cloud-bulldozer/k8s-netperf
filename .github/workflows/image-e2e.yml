@@ -1,0 +1,40 @@
+name: Image-E2E
+
+# Runs k8s-netperf with a benchmark image built from the pull request, so changes to the image
+# (super-netperf, the netperf build) are tested before the published image picks them up.
+on:
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - "containers/**"
+      - "pkg/drivers/netperf.go"
+      - "testing/image-e2e.*"
+      - ".github/workflows/image-e2e.yml"
+  workflow_dispatch:
+
+jobs:
+  image-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout k8s-netperf
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: 1.27
+          check-latest: true
+
+      - name: Build k8s-netperf and the benchmark image
+        run: make container-build CONTAINER_NS=localhost CONTAINER_BUILD="docker build --force-rm"
+
+      - name: Create a kind cluster with the image
+        run: |
+          curl -sSLo ./kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          kind create cluster --wait 5m
+          kubectl label node kind-control-plane node-role.kubernetes.io/worker=""
+          kind load docker-image localhost/k8s-netperf:latest
+
+      - name: Check the TCP MSS with the built image
+        run: testing/image-e2e.sh localhost/k8s-netperf:latest kind-control-plane
