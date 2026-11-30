@@ -139,7 +139,7 @@ var rootCmd = &cobra.Command{
 		if cudn != "" && (udnl2 || udnl3) {
 			log.Fatal("flags --cudn and --udnl2/--udnl3 are mutually exclusive; please set only one")
 		}
-		if useCuda != "" {
+		if cmd.Flags().Changed("use-cuda") {
 			useCuda = strings.TrimSpace(useCuda)
 			if !ibWriteBwEnabled {
 				log.Fatalf("😭 --use-cuda requires --ib-write-bw flag")
