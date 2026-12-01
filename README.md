@@ -65,7 +65,7 @@ For detailed documentation, please refer to the following guides:
 - **Guaranteed QoS pods**: `--cpu` and `--memory` set requests equal to limits on every benchmark container ([details](docs/advanced-usage.md#guaranteed-qos-pods))
 - **Pinned benchmark image**: `--image repo@sha256:...` runs one known image for a whole campaign, recorded in results as `requestedPodImage` ([details](docs/advanced-usage.md#pinning-the-benchmark-image))
 - **Pass/fail validation**: Automated performance regression detection
-- **Result archiving**: CSV export and OpenSearch integration
+- **Result archiving**: CSV export and OpenSearch integration, including the smallest TCP MSS of netperf tests as `minTransportMSS` ([details](docs/output-and-results.md#tcp-mss))
 - **Prometheus integration**: System metrics collection during tests
 
 ## Contributing
