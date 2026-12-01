@@ -92,6 +92,7 @@ Flags:
       --threads uint32            Number of threads for VM (default 1)
       --cpu string                CPU request and limit for every benchmark pod container, e.g. 2 or 500m (requires --memory); requests equal to limits give the pods the Guaranteed QoS class
       --memory string             Memory request and limit for every benchmark pod container, e.g. 2Gi (requires --cpu)
+      --ready-timeout duration    How long to wait for each benchmark Deployment to have a ready pod before failing with the pods' waiting reasons (default 10m0s)
       --across                    Place the client and server across availability zones
       --all                       Run all tests scenarios - hostNet and podNetwork (if possible)
       --hostNet                   Run only hostNetwork tests (no podNetwork tests)
@@ -121,6 +122,7 @@ Flags:
 
 - `--across` will force the client to be across availability zones from the server
 - `--cpu` and `--memory` set the same value as request and limit on every benchmark pod container, which gives the pods the Guaranteed QoS class. Both are required together. See [Guaranteed QoS pods](advanced-usage.md#guaranteed-qos-pods).
+- `--ready-timeout` (default `10m`) bounds the wait for each benchmark Deployment to have a ready pod. When it passes, or at once if the Deployment cannot create pods, the run fails and lists why the pods are not ready, for example `ErrImagePull` or `Unschedulable`. Raise it when image pulls are slow.
 - `--json` will reduce all output to just the JSON result, allowing users to feed the result to `jq` or other tools. It also writes the same complete payload, including TCP retransmissions and UDP loss, to `result-<timestamp>.json`. Only output to the screen will be the result JSON or errors.
 - `--clean=true` will delete all the resources the project creates (deployments and services)
 - `--uuid` sets the run UUID written to the results; without it a random one is generated. The `netperf` namespace a run creates carries it in the annotation `k8s-netperf.cloud-bulldozer.io/run-uuid`, so a caller can recognize its own namespace, for example to clean up after `--clean=false`. An existing namespace (reused with `--clean=false`) is not annotated or changed. The mark identifies a run only if each run uses its own UUID.
