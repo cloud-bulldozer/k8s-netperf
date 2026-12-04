@@ -50,8 +50,10 @@ type PerfScenarios struct {
 	Configs               []Config
 	Pod                   bool
 	VM                    bool
-	Image                 string
+	PodImage              string
 	VMImage               string
+	OfflineDataVolume     string
+	OfflineDataVolumeNS   string
 	VMHost                string
 	VMName                string
 	UseVirtctl            bool
@@ -73,6 +75,7 @@ type PerfScenarios struct {
 	Threads               uint32
 	Compute               apiv1.ResourceList // --cpu/--memory, request and limit of every benchmark container
 	RequestedDrivers      []string
+	RunUUID               string
 	ServerNodeInfo        metrics.NodeInfo
 	ClientNodeInfo        metrics.NodeInfo
 	Client                apiv1.PodList

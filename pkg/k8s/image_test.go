@@ -28,12 +28,12 @@ func TestImagePullPolicy(t *testing.T) {
 }
 
 func TestBenchmarkImage(t *testing.T) {
-	if got := benchmarkImage(&config.PerfScenarios{}); got != DefaultImage {
-		t.Errorf("benchmarkImage(unset) = %q, want %q", got, DefaultImage)
+	if got := benchmarkPodImage(&config.PerfScenarios{}); got != DefaultImage {
+		t.Errorf("benchmarkPodImage(unset) = %q, want %q", got, DefaultImage)
 	}
 	pinned := "quay.io/cloud-bulldozer/k8s-netperf@" + testDigest
-	if got := benchmarkImage(&config.PerfScenarios{Image: pinned}); got != pinned {
-		t.Errorf("benchmarkImage(%q) = %q", pinned, got)
+	if got := benchmarkPodImage(&config.PerfScenarios{PodImage: pinned}); got != pinned {
+		t.Errorf("benchmarkPodImage(%q) = %q", pinned, got)
 	}
 }
 

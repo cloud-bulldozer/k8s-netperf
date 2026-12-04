@@ -46,6 +46,39 @@ k8s-netperf --image quay.io/cloud-bulldozer/k8s-netperf@${digest}
 
 A digest-pinned image (`repo@sha256:...`, with or without a tag) gets `imagePullPolicy: IfNotPresent`: a digest cannot point at different content, so each node pulls it once and reuses it. Any other `--image` value, such as a tag on a mirror registry, keeps `imagePullPolicy: Always`. The run logs the image and pull policy it uses, and a malformed reference is rejected before anything is created. With `--clean=false`, an existing workload is reused only when its rollout has finished, its template runs the requested image with that pull policy, and all of its pods run the requested image; otherwise the run stops and asks for a rerun with `--clean`, which recreates it. If the cluster changes the pull policy of the pods, for example when the AlwaysPullImages admission plugin forces `Always`, the run warns for each affected container: nodes then re-pull the image, which still resolves to the same content when it is pinned by digest. It also warns when admission changes the image of a newly created pod, for example to a mirror; with `--json` only errors are logged, so these warnings do not show. Results record the requested image as `requestedPodImage` in the JSON and OpenSearch documents and in the `Requested Pod Image` CSV column, also when admission rewrote it on the pods. `--image` does not affect VMs, which use `--vm-image`.
 
+### Offline VM DataVolumes
+
+For fully disconnected VM benchmarks, use a bootable Fedora-compatible VM disk in any namespace. The
+disk must already include SSH access for `fedora`,
+`netperf`/`netserver`, `iperf3`, `uperf`, and their runtime libraries. Build or import the disk using
+your approved connected build environment, then deliver it in-cluster as a CDI DataVolume. Do not
+expect the benchmark to install packages, clone source, or download build artifacts at boot.
+
+Confirm the source is ready before running:
+
+```shell
+$ kubectl get datavolume -n operator-images prepared-netperf
+NAME               PHASE
+prepared-netperf   Succeeded
+$ k8s-netperf --vm --pod=false --offline-data-volume=operator-images/prepared-netperf
+```
+
+The source DataVolume must have phase `Succeeded`. k8s-netperf verifies it before creating VMIs,
+creates one labeled clone DataVolume per client/server VMI in `netperf`, and attaches each clone as
+that VMI's `disk0`. Offline cloud-init only configures guest access/networking, verifies the local
+tools, and starts local server processes; it contains no `dnf`, `git`, `curl`, package download, or
+source-build fallback. Before running workloads, k8s-netperf also checks the selected client tools and
+reports a missing prerequisite rather than triggering an internet download. When the source is outside
+`netperf`, cleanup removes the benchmark namespace and its clone volumes. When the source is in
+`netperf`, cleanup preserves the source and removes only benchmark-owned clone volumes.
+
+For the standard KubeVirt masquerade pod network, k8s-netperf omits cloud-init network data entirely.
+The prepared Fedora image must retain DHCP configuration for its primary guest interface. Explicit
+cloud-init network data is used only for secondary or static network configurations.
+
+`--offline-data-volume` is VM-only, uses `NAMESPACE/NAME`, and cannot be combined with an explicitly
+specified `--vm-image` because the clone replaces the container disk.
+
 ## Using User Defined Network - UDN (only on OCP 4.18 and above)
 To run k8s-netperf using a UDN primary network for the test instead of the default network of OVN-k:
 
