@@ -1096,7 +1096,7 @@ func executeWorkload(nc config.Config,
 		if virt {
 			serverIP = s.VMServer.Items[0].Status.PodIP
 		} else {
-			if hostNet && !s.NodeLocal {
+			if hostNet {
 				serverIP = s.ServerHost.Items[0].Status.PodIP
 			} else {
 				serverIP = s.Server.Items[0].Status.PodIP
@@ -1110,7 +1110,7 @@ func executeWorkload(nc config.Config,
 			Client = s.ClientAcross
 		}
 	}
-	if hostNet && !s.NodeLocal {
+	if hostNet {
 		Client = s.ClientHost
 	}
 	npr.Config = nc

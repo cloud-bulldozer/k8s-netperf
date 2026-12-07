@@ -57,6 +57,8 @@ k8s-netperf --runtime-class kata
 `--runtime-class` is pod-only and cannot be used with `--pod=false` or `--hostNet`.
 When running all scenarios with `--all`, k8s-netperf applies the runtime class only to
 pod-network workloads; host-network workloads always use the cluster's default runtime.
+In `--local` runs, separate pod-network and host-network workload pairs are co-located
+on the same node, so the runtime class still applies to the pod-network scenario.
 If the RuntimeClass does not exist on the cluster, the run fails fast with the
 deployment admission error.
 

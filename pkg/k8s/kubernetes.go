@@ -790,6 +790,17 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		},
 	}
 
+	hostClientRoleAffinity := []corev1.PodAffinityTerm{
+		{
+			LabelSelector: &metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "role", Operator: metav1.LabelSelectorOpIn, Values: []string{hostNetClientRole}},
+				},
+			},
+			TopologyKey: "kubernetes.io/hostname",
+		},
+	}
+
 	if s.NodeLocal {
 		//  Create Netperf client on the same node as the server.
 		networkAnnotations := make(map[string]string)
@@ -807,7 +818,6 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			Name:               "client",
 			Namespace:          "netperf",
 			Replicas:           1,
-			HostNetwork:        s.HostNetwork,
 			Image:              benchmarkImage(s),
 			Labels:             map[string]string{"role": clientRole},
 			Commands:           [][]string{{"/bin/bash", "-c", "sleep 10000000"}},
@@ -819,6 +829,8 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			Annotations:        s.Annotations,
 			WorkloadLabels:     s.Labels,
 		}
+		// The local pair is always pod-network so the pod-network scenario keeps its
+		// runtime class; host-network local runs use the separate client-host/server-host pair.
 		if !cdp.HostNetwork {
 			cdp.RuntimeClass = s.RuntimeClass
 		}
@@ -840,6 +852,38 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdp.Labels).String())
 		if err != nil {
 			return err
+		}
+		if s.HostNetwork && s.Pod {
+			// Local host-network pair on the cluster default runtime; the host server
+			// co-locates with it via sdpHost's affinity below.
+			cdpHost := DeploymentParams{
+				Name:           "client-host",
+				Namespace:      "netperf",
+				Replicas:       1,
+				HostNetwork:    true,
+				Image:          benchmarkImage(s),
+				Labels:         map[string]string{"role": hostNetClientRole},
+				Commands:       [][]string{{"/bin/bash", "-c", "sleep 10000000"}},
+				Port:           NetperfServerCtlPort,
+				Compute:        s.Compute,
+				Privileged:     s.Privileged,
+				Annotations:    s.Annotations,
+				WorkloadLabels: s.Labels,
+			}
+			cdpHost.NodeAffinity = corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
+			}
+			s.ClientHost, err = deployDeployment(client, cdpHost)
+			if err != nil {
+				return err
+			}
+		}
+		if s.HostNetworkOnly && s.HostNetwork && s.Pod {
+			// hostNet-only local runs benchmark the host-network pair.
+			s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(map[string]string{"role": hostNetClientRole}).String())
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1053,7 +1097,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 	}
 
 	if ncount > 1 {
-		if s.HostNetwork {
+		if s.HostNetwork && !s.NodeLocal {
 			cdpHostAcross.NodeAffinity = corev1.NodeAffinity{
 				PreferredDuringSchedulingIgnoredDuringExecution: zoneNodeSelectorExpression(*client, z, "client"),
 				RequiredDuringSchedulingIgnoredDuringExecution:  workerNodeSelectorExpression,
@@ -1187,9 +1231,11 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		sdp.PodAffinity = corev1.PodAffinity{
 			RequiredDuringSchedulingIgnoredDuringExecution: clientRoleAffinity,
 		}
-		// For local mode with hostNet, use host network on the regular server
 		if s.HostNetwork {
-			sdp.HostNetwork = true
+			// Local host-network pair: co-locate the host server with the host client.
+			sdpHost.PodAffinity = corev1.PodAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: hostClientRoleAffinity,
+			}
 		}
 	}
 	if !sdp.HostNetwork {
@@ -1257,7 +1303,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		}
 		sdpHost.PodAntiAffinity = antiAffinity
 	}
-	if ncount > 1 {
+	if ncount > 1 || s.NodeLocal {
 		if s.Pod {
 			if s.HostNetwork {
 				s.ServerHost, err = deployDeployment(client, sdpHost)
@@ -1276,7 +1322,8 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			}
 		}
 	}
-	// Only create regular server pods if not in HostNetworkOnly mode (unless NodeLocal where we use regular pods with hostNetwork)
+	// Only create regular server pods if not in HostNetworkOnly mode; NodeLocal always
+	// creates the pod-network pair (host-network local runs use server-host above).
 	if !s.HostNetworkOnly || s.NodeLocal {
 		if s.Pod {
 			s.Server, err = deployDeployment(client, sdp)
