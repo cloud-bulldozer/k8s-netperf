@@ -92,8 +92,10 @@ func (n *netperf) Run(c *kubernetes.Clientset, rc rest.Config, nc config.Config,
 			createdClient = true
 		}
 		for i := 0; i <= retry; i++ {
-			log.Debug("⏰ Waiting for netperf to be present on VM")
-			_, err = vmClient.Run("until which netperf; do sleep 30; done")
+			log.Debug("⏰ Waiting for netperf and super-netperf to be present on VM")
+			// A single bounded check per attempt: an unbounded remote `until` loop would
+			// never return when a tool is missing, and this retry loop bounds the total wait.
+			_, err = vmClient.Run("command -v netperf && command -v super-netperf")
 			if err == nil {
 				present = true
 				break
@@ -108,7 +110,7 @@ func (n *netperf) Run(c *kubernetes.Clientset, rc rest.Config, nc config.Config,
 					log.Warnf("Error closing VM client: %v", err)
 				}
 			}
-			return stdout, fmt.Errorf("netperf binary is not present on the VM")
+			return stdout, fmt.Errorf("netperf or super-netperf is not present on the VM")
 		}
 		var stdout []byte
 		ran := false
