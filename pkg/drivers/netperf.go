@@ -93,7 +93,9 @@ func (n *netperf) Run(c *kubernetes.Clientset, rc rest.Config, nc config.Config,
 		}
 		for i := 0; i <= retry; i++ {
 			log.Debug("⏰ Waiting for netperf and super-netperf to be present on VM")
-			_, err = vmClient.Run("until command -v netperf && command -v super-netperf; do sleep 30; done")
+			// A single bounded check per attempt: an unbounded remote `until` loop would
+			// never return when a tool is missing, and this retry loop bounds the total wait.
+			_, err = vmClient.Run("command -v netperf && command -v super-netperf")
 			if err == nil {
 				present = true
 				break

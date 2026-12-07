@@ -50,7 +50,9 @@ A digest-pinned image (`repo@sha256:...`, with or without a tag) gets `imagePull
 
 For fully disconnected VM benchmarks, use a bootable Fedora-compatible VM disk in any namespace. The
 disk must already include SSH access for `fedora`,
-`netperf`/`netserver`, `iperf3`, `uperf`, and their runtime libraries. Build or import the disk using
+`netperf`/`netserver`, `iperf3`, `uperf`, and their runtime libraries. The netperf client needs both
+`netperf` and `super-netperf`; uperf latency profiles (`TCP_STREAM_LAT`) need
+`/opt/uperf-histogram/bin/uperf` in addition to the regular `uperf` executable. Build or import the disk using
 your approved connected build environment, then deliver it in-cluster as a CDI DataVolume. Do not
 expect the benchmark to install packages, clone source, or download build artifacts at boot.
 

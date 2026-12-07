@@ -295,7 +295,7 @@ var rootCmd = &cobra.Command{
 			log.Warnf("Cluster metadata client unavailable: %v", err)
 		}
 		if clean {
-			cleanup(client, rconfig, offlineDataVolumeNS == "netperf")
+			cleanup(client, rconfig, offlineDataVolumeNS, offlineDataVolumeName)
 		}
 		s := config.PerfScenarios{
 			HostNetwork:         full || hostNetOnly,
@@ -740,7 +740,7 @@ var rootCmd = &cobra.Command{
 			}
 		}
 		if clean {
-			cleanup(client, rconfig, s.OfflineDataVolumeNS == "netperf")
+			cleanup(client, rconfig, s.OfflineDataVolumeNS, s.OfflineDataVolume)
 		}
 		// Cleanup extracted virtctl binary if any
 		if err := virtctl.CleanupExtractedBinary(); err != nil {
@@ -907,7 +907,7 @@ func shouldDiscoverPrometheus(distribution, promURL string, metadataAgentAvailab
 	}
 }
 
-func cleanup(client *kubernetes.Clientset, rconfig *rest.Config, preserveOfflineSource bool) {
+func cleanup(client *kubernetes.Clientset, rconfig *rest.Config, offlineDataVolumeNS, offlineDataVolumeName string) {
 	if cudn != "" {
 		dynClient, err := dynamic.NewForConfig(rconfig)
 		if err != nil {
@@ -940,12 +940,14 @@ func cleanup(client *kubernetes.Clientset, rconfig *rest.Config, preserveOffline
 		}
 	}
 	var err error
-	if preserveOfflineSource {
+	if offlineDataVolumeNS == "netperf" {
+		// The source lives in the benchmark namespace: clean up labeled resources
+		// without deleting the namespace, preserving the selected source DataVolume.
 		dynClient, dynErr := dynamic.NewForConfig(rconfig)
 		if dynErr != nil {
 			log.Errorf("Skipping offline clone cleanup: failed to create dynamic client: %v", dynErr)
 		} else {
-			err = k8s.DestroyBenchmarkResources(client, dynClient)
+			err = k8s.DestroyBenchmarkResources(client, dynClient, offlineDataVolumeName)
 		}
 	} else {
 		err = k8s.DestroyNamespace(client)

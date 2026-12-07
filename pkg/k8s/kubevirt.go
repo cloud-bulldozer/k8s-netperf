@@ -327,7 +327,7 @@ ethernets:
 			},
 		})
 	}
-	_, err = CreateVMI(kclient, name, mergeLabels(label, workloadLabels), b64.StdEncoding.EncodeToString([]byte(data)), *podAff, *nodeAff, vmimage, diskDataVolume, interfaces, networks, networkDataBase64(netData), sriovNetwork, sockets, cores, threads, annotations)
+	_, err = CreateVMI(kclient, name, benchmarkResourceLabels(mergeLabels(label, workloadLabels)), b64.StdEncoding.EncodeToString([]byte(data)), *podAff, *nodeAff, vmimage, diskDataVolume, interfaces, networks, networkDataBase64(netData), sriovNetwork, sockets, cores, threads, annotations)
 	if err != nil {
 		return "", err
 	}
@@ -508,7 +508,7 @@ ethernets:
 			},
 		})
 	}
-	return CreateVMI(client, name, mergeLabels(label, workloadLabels), b64.StdEncoding.EncodeToString([]byte(data)), podAff, nodeAff, vmimage, diskDataVolume, interfaces, networks, networkDataBase64(netData), sriovNetwork, sockets, cores, threads, annotations)
+	return CreateVMI(client, name, benchmarkResourceLabels(mergeLabels(label, workloadLabels)), b64.StdEncoding.EncodeToString([]byte(data)), podAff, nodeAff, vmimage, diskDataVolume, interfaces, networks, networkDataBase64(netData), sriovNetwork, sockets, cores, threads, annotations)
 }
 
 func networkDataBase64(networkData string) string {
@@ -775,7 +775,12 @@ func WaitForVMI(client kubevirtv1.KubevirtV1Interface, name string) error {
 				return fmt.Errorf("watching VMI %q: %w", name, apierrors.FromObject(event.Object))
 			}
 			if event.Type == watch.Deleted {
-				return fmt.Errorf("VMI %q was deleted before it was running", name)
+				// The watch covers every VMI in the namespace; only the target's
+				// deletion aborts the wait.
+				if d, ok := event.Object.(*v1.VirtualMachineInstance); !ok || d.Name == name {
+					return fmt.Errorf("VMI %q was deleted before it was running", name)
+				}
+				continue
 			}
 			d, ok := event.Object.(*v1.VirtualMachineInstance)
 			if !ok {
@@ -1055,6 +1060,11 @@ func ConnectToVM(conf *config.PerfScenarios) (config.VMExecutor, error) {
 // ValidateOfflineVMPrerequisites confirms that requested benchmark client tools are present in an offline guest.
 // It never installs missing software; the prepared DataVolume is the sole source of guest dependencies.
 func ValidateOfflineVMPrerequisites(executor config.VMExecutor, drivers []string, configs []config.Config) error {
+	if virtctlExecutor, ok := executor.(*VirtctlClient); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), offlineVMPrerequisiteTimeout)
+		defer cancel()
+		return waitForOfflineVMPrerequisites(ctx, virtctlExecutor.RunContext, "client", false, drivers, configs, sleepWithContext)
+	}
 	return validateOfflineVMPrerequisites(executor, "client", false, drivers, configs)
 }
 
@@ -1063,7 +1073,7 @@ func ValidateOfflineVMServerPrerequisites(executor config.VMExecutor, drivers []
 	if virtctlExecutor, ok := executor.(*VirtctlClient); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), offlineVMPrerequisiteTimeout)
 		defer cancel()
-		return waitForOfflineVMServerPrerequisites(ctx, virtctlExecutor.RunContext, drivers, configs, sleepWithContext)
+		return waitForOfflineVMPrerequisites(ctx, virtctlExecutor.RunContext, "server", true, drivers, configs, sleepWithContext)
 	}
 	return validateOfflineVMPrerequisites(executor, "server", true, drivers, configs)
 }
@@ -1089,34 +1099,36 @@ func validateOfflineVMPrerequisitesWithRun(run func(context.Context, string) ([]
 	return nil
 }
 
-// waitForOfflineVMServerPrerequisites waits for cloud-final through virtctl before
-// checking server tools. A VMI can report Running while cloud-init is still
-// executing the commands that install or start those tools.
-func waitForOfflineVMServerPrerequisites(ctx context.Context, run func(context.Context, string) ([]byte, error), drivers []string, configs []config.Config, sleep func(context.Context, time.Duration) error) error {
-	if len(offlineVMTools(true, drivers, configs)) == 0 {
+// waitForOfflineVMPrerequisites waits for cloud-init through virtctl before
+// checking guest tools. A VMI can report Running while cloud-init is still
+// executing the commands that install or start those tools, and virtctl SSH
+// can reject connections for a while after that; connection failures retry
+// until the deadline, while a missing tool fails immediately.
+func waitForOfflineVMPrerequisites(ctx context.Context, run func(context.Context, string) ([]byte, error), role string, server bool, drivers []string, configs []config.Config, sleep func(context.Context, time.Duration) error) error {
+	if len(offlineVMTools(server, drivers, configs)) == 0 {
 		return nil
 	}
 	delay := offlineVMPrerequisiteBackoff
 	for {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("offline VM server prerequisite validation timed out waiting for cloud-init: %w", err)
+			return fmt.Errorf("offline VM %s prerequisite validation timed out waiting for cloud-init: %w", role, err)
 		}
 
 		if output, err := run(ctx, "cloud-init status --wait"); err == nil || cloudInitRecoverableError(output, err) {
 			if err != nil {
-				log.Warnf("cloud-init completed with recoverable errors on offline VM server: %v", err)
+				log.Warnf("cloud-init completed with recoverable errors on offline VM %s: %v", role, err)
 			}
-			return validateOfflineVMPrerequisitesWithRun(run, ctx, "server", true, drivers, configs)
+			return validateOfflineVMPrerequisitesWithRun(run, ctx, role, server, drivers, configs)
 		} else if tool := offlineMissingTool(string(output)); tool != "" {
-			return fmt.Errorf("offline VM server prerequisite missing: %s", tool)
+			return fmt.Errorf("offline VM %s prerequisite missing: %s", role, tool)
 		} else if ctx.Err() != nil {
-			return fmt.Errorf("offline VM server prerequisite validation timed out waiting for cloud-init: %w", ctx.Err())
+			return fmt.Errorf("offline VM %s prerequisite validation timed out waiting for cloud-init: %w", role, ctx.Err())
 		} else {
-			log.Debugf("Waiting for cloud-init on offline VM server: %v", err)
+			log.Debugf("Waiting for cloud-init on offline VM %s: %v", role, err)
 		}
 
 		if err := sleep(ctx, delay); err != nil {
-			return fmt.Errorf("offline VM server prerequisite validation timed out waiting for cloud-init: %w", err)
+			return fmt.Errorf("offline VM %s prerequisite validation timed out waiting for cloud-init: %w", role, err)
 		}
 		if delay < offlineVMPrerequisiteMaxBackoff {
 			delay *= 2

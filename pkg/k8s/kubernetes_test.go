@@ -305,7 +305,7 @@ func TestDestroyBenchmarkResourcesPreservesSourceDataVolume(t *testing.T) {
 	)
 	source := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
-		"metadata": map[string]interface{}{"name": "source", "namespace": namespace},
+		"metadata": map[string]interface{}{"name": "source", "namespace": namespace, "labels": map[string]interface{}{offlineCloneLabel: "true"}},
 	}}
 	clone := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
@@ -318,7 +318,9 @@ func TestDestroyBenchmarkResourcesPreservesSourceDataVolume(t *testing.T) {
 		routeGVR:      "RouteList",
 	}, source, clone)
 
-	if err := DestroyBenchmarkResources(client, dyn); err != nil {
+	// A retained clone selected as the next source carries the clone label but must
+	// survive cleanup; other benchmark clones are removed.
+	if err := DestroyBenchmarkResources(client, dyn, "source"); err != nil {
 		t.Fatalf("DestroyBenchmarkResources() error = %v", err)
 	}
 	if _, err := dyn.Resource(dataVolumeGVR).Namespace(namespace).Get(ctx, "source", metav1.GetOptions{}); err != nil {

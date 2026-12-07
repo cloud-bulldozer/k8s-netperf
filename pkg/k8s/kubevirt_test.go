@@ -256,7 +256,7 @@ func TestWaitForOfflineVMServerPrerequisites(t *testing.T) {
 		cloudInitAttempts := 0
 		var delays []time.Duration
 		var commands []string
-		err := waitForOfflineVMServerPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
+		err := waitForOfflineVMPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
 			commands = append(commands, command)
 			if command == "cloud-init status --wait" {
 				cloudInitAttempts++
@@ -265,12 +265,12 @@ func TestWaitForOfflineVMServerPrerequisites(t *testing.T) {
 				}
 			}
 			return nil, nil
-		}, []string{"netperf"}, nil, func(_ context.Context, delay time.Duration) error {
+		}, "server", true, []string{"netperf"}, nil, func(_ context.Context, delay time.Duration) error {
 			delays = append(delays, delay)
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("waitForOfflineVMServerPrerequisites() error = %v", err)
+			t.Fatalf("waitForOfflineVMPrerequisites() error = %v", err)
 		}
 		if want := []time.Duration{offlineVMPrerequisiteBackoff, 2 * offlineVMPrerequisiteBackoff}; !reflect.DeepEqual(delays, want) {
 			t.Errorf("backoff delays = %v, want %v", delays, want)
@@ -282,13 +282,13 @@ func TestWaitForOfflineVMServerPrerequisites(t *testing.T) {
 
 	t.Run("reports missing tools immediately after cloud-init", func(t *testing.T) {
 		calls := 0
-		err := waitForOfflineVMServerPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
+		err := waitForOfflineVMPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
 			calls++
 			if command == "cloud-init status --wait" {
 				return nil, nil
 			}
 			return []byte("offline-prerequisite-missing:netserver"), errors.New("exit status 1")
-		}, []string{"netperf"}, nil, func(context.Context, time.Duration) error {
+		}, "server", true, []string{"netperf"}, nil, func(context.Context, time.Duration) error {
 			t.Fatal("sleep must not be called after cloud-init completes")
 			return nil
 		})
@@ -310,18 +310,18 @@ func TestWaitForOfflineVMServerPrerequisites(t *testing.T) {
 	} {
 		t.Run("continues after recoverable cloud-init errors in "+tc.name, func(t *testing.T) {
 			var commands []string
-			err := waitForOfflineVMServerPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
+			err := waitForOfflineVMPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
 				commands = append(commands, command)
 				if command == "cloud-init status --wait" {
 					return tc.output, &virtctlSSHError{err: fakeExitError{code: 1}, stderr: tc.stderr}
 				}
 				return nil, nil
-			}, []string{"netperf"}, nil, func(context.Context, time.Duration) error {
+			}, "server", true, []string{"netperf"}, nil, func(context.Context, time.Duration) error {
 				t.Fatal("sleep must not be called after a recoverable cloud-init error")
 				return nil
 			})
 			if err != nil {
-				t.Fatalf("waitForOfflineVMServerPrerequisites() error = %v", err)
+				t.Fatalf("waitForOfflineVMPrerequisites() error = %v", err)
 			}
 			if got, want := commands, []string{"cloud-init status --wait", offlinePrerequisiteCommand(true, []string{"netperf"}, nil)}; !reflect.DeepEqual(got, want) {
 				t.Errorf("commands = %q, want %q", got, want)
@@ -331,13 +331,13 @@ func TestWaitForOfflineVMServerPrerequisites(t *testing.T) {
 
 	t.Run("does not retry a missing tool reported by cloud-init", func(t *testing.T) {
 		calls := 0
-		err := waitForOfflineVMServerPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
+		err := waitForOfflineVMPrerequisites(context.Background(), func(_ context.Context, command string) ([]byte, error) {
 			calls++
 			if command != "cloud-init status --wait" {
 				t.Fatalf("command = %q, want cloud-init status", command)
 			}
 			return []byte("offline-prerequisite-missing:netserver"), errors.New("exit status 1")
-		}, []string{"netperf"}, nil, func(context.Context, time.Duration) error {
+		}, "server", true, []string{"netperf"}, nil, func(context.Context, time.Duration) error {
 			t.Fatal("sleep must not be called for a missing tool")
 			return nil
 		})
@@ -352,10 +352,10 @@ func TestWaitForOfflineVMServerPrerequisites(t *testing.T) {
 	t.Run("honors context cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		err := waitForOfflineVMServerPrerequisites(ctx, func(context.Context, string) ([]byte, error) {
+		err := waitForOfflineVMPrerequisites(ctx, func(context.Context, string) ([]byte, error) {
 			t.Fatal("run must not be called after cancellation")
 			return nil, nil
-		}, []string{"netperf"}, nil, sleepWithContext)
+		}, "server", true, []string{"netperf"}, nil, sleepWithContext)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("error = %v, want context cancellation", err)
 		}

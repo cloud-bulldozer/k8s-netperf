@@ -210,7 +210,14 @@ func CreateOfflineDataVolumeClone(ctx context.Context, dyn dynamic.Interface, so
 	if storageFound {
 		clone.Object["spec"].(map[string]interface{})["storage"] = runtime.DeepCopyJSONValue(storage)
 	} else {
-		clone.Object["spec"].(map[string]interface{})["pvc"] = runtime.DeepCopyJSONValue(pvc)
+		clonePVC, ok := runtime.DeepCopyJSONValue(pvc).(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("offline clone DataVolume %s/%s: source pvc spec is not an object", namespace, cloneName)
+		}
+		// The clone must request a new volume: a copied volumeName would reference the
+		// source's already-bound PV and leave the clone Pending forever.
+		unstructured.RemoveNestedField(clonePVC, "volumeName")
+		clone.Object["spec"].(map[string]interface{})["pvc"] = clonePVC
 	}
 	if _, err := clones.Create(ctx, clone, metav1.CreateOptions{}); err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -2217,8 +2224,10 @@ func DestroyNamespace(client *kubernetes.Clientset) error {
 
 // DestroyBenchmarkResources removes resources created for a benchmark without
 // deleting the namespace. This preserves an offline source DataVolume when an
-// operator stores it in the benchmark namespace.
-func DestroyBenchmarkResources(client kubernetes.Interface, dyn dynamic.Interface) error {
+// operator stores it in the benchmark namespace; preserveDataVolume names the
+// selected source (in this namespace) so a retained clone reused as the next
+// source is not deleted.
+func DestroyBenchmarkResources(client kubernetes.Interface, dyn dynamic.Interface, preserveDataVolume string) error {
 	ctx := context.TODO()
 	selector := benchmarkManagedLabel + "=true"
 
@@ -2228,8 +2237,12 @@ func DestroyBenchmarkResources(client kubernetes.Interface, dyn dynamic.Interfac
 	}
 	deletePolicy := metav1.DeletePropagationForeground
 	for i := range deployments.Items {
-		if err := client.AppsV1().Deployments(namespace).Delete(ctx, deployments.Items[i].Name, metav1.DeleteOptions{PropagationPolicy: &deletePolicy}); err != nil {
-			return fmt.Errorf("delete benchmark deployment %s: %w", deployments.Items[i].Name, err)
+		name := deployments.Items[i].Name
+		if err := client.AppsV1().Deployments(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &deletePolicy}); err != nil {
+			return fmt.Errorf("delete benchmark deployment %s: %w", name, err)
+		}
+		if err := waitForDeploymentDelete(ctx, client, name); err != nil {
+			return err
 		}
 	}
 
@@ -2243,23 +2256,49 @@ func DestroyBenchmarkResources(client kubernetes.Interface, dyn dynamic.Interfac
 		}
 	}
 
-	for _, gvr := range []schema.GroupVersionResource{vmiGVR, routeGVR} {
-		if err := deleteLabeledDynamic(ctx, dyn, gvr, selector); err != nil {
-			return err
-		}
+	if err := deleteLabeledDynamic(ctx, dyn, vmiGVR, selector, ""); err != nil {
+		return err
 	}
-	if err := deleteLabeledDynamic(ctx, dyn, dataVolumeGVR, offlineCloneLabel+"=true"); err != nil {
+	if err := deleteLabeledDynamic(ctx, dyn, routeGVR, selector, ""); err != nil {
+		return err
+	}
+	if err := deleteLabeledDynamic(ctx, dyn, dataVolumeGVR, offlineCloneLabel+"=true", preserveDataVolume); err != nil {
 		return err
 	}
 	return nil
 }
 
-func deleteLabeledDynamic(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, selector string) error {
+const deploymentDeleteTimeout = 5 * time.Minute
+
+// waitForDeploymentDelete waits until a foreground-deleted Deployment disappears:
+// the API keeps it visible until its pods are gone, and recreating a same-named
+// Deployment before that fails with AlreadyExists.
+func waitForDeploymentDelete(ctx context.Context, client kubernetes.Interface, name string) error {
+	deadline := time.Now().Add(deploymentDeleteTimeout)
+	for {
+		_, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("get benchmark deployment %s after delete: %w", name, err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for benchmark deployment %s to be deleted", name)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func deleteLabeledDynamic(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, selector, preserve string) error {
 	items, err := dyn.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return fmt.Errorf("list %s: %w", gvr.String(), err)
 	}
 	for _, item := range items.Items {
+		if preserve != "" && item.GetName() == preserve {
+			continue
+		}
 		if err := dyn.Resource(gvr).Namespace(namespace).Delete(ctx, item.GetName(), metav1.DeleteOptions{}); err != nil {
 			return fmt.Errorf("delete %s %s: %w", gvr.Resource, item.GetName(), err)
 		}
