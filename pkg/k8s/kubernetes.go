@@ -740,6 +740,42 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		if err != nil {
 			return err
 		}
+		if s.HostNetwork {
+			// Host-network client for external-server runs with host-network
+			// scenarios; co-located with the pod-network client so node metrics
+			// describe the same worker.
+			cdpHost := DeploymentParams{
+				Name:           "client-host",
+				Namespace:      "netperf",
+				Replicas:       1,
+				HostNetwork:    true,
+				Image:          benchmarkImage(s),
+				Labels:         map[string]string{"role": hostNetClientRole},
+				Commands:       [][]string{{"/bin/bash", "-c", "sleep 10000000"}},
+				Port:           NetperfServerCtlPort,
+				Compute:        s.Compute,
+				Privileged:     s.Privileged,
+				Annotations:    s.Annotations,
+				WorkloadLabels: s.Labels,
+			}
+			cdpHost.NodeAffinity = corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
+			}
+			cdpHost.PodAffinity = corev1.PodAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+					LabelSelector: &metav1.LabelSelector{
+						MatchExpressions: []metav1.LabelSelectorRequirement{
+							{Key: "role", Operator: metav1.LabelSelectorOpIn, Values: []string{clientRole}},
+						},
+					},
+					TopologyKey: "kubernetes.io/hostname",
+				}},
+			}
+			s.ClientHost, err = deployDeployment(client, cdpHost)
+			if err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	// Check if nodes have the zone label to keep the netperf test
@@ -843,15 +879,17 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		cdp.NodeAffinity = corev1.NodeAffinity{
 			RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
 		}
-		if s.Pod {
+		if s.Pod && !s.HostNetworkOnly {
+			// HostNet-only local runs benchmark only the host-network pair, so the
+			// pod-network client is not deployed and its node info is not collected.
 			s.Client, err = deployDeployment(client, cdp)
 			if err != nil {
 				return err
 			}
-		}
-		s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdp.Labels).String())
-		if err != nil {
-			return err
+			s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdp.Labels).String())
+			if err != nil {
+				return err
+			}
 		}
 		if s.HostNetwork && s.Pod {
 			// Local host-network pair on the cluster default runtime; the host server
@@ -873,16 +911,24 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			cdpHost.NodeAffinity = corev1.NodeAffinity{
 				RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
 			}
+			if !s.HostNetworkOnly {
+				// Co-locate with the pod-network pair so both local scenarios run on
+				// one worker and node metrics describe the same node. HostNet-only
+				// runs deploy no pod-network client to anchor this affinity.
+				cdpHost.PodAffinity = corev1.PodAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: clientRoleAffinity,
+				}
+			}
 			s.ClientHost, err = deployDeployment(client, cdpHost)
 			if err != nil {
 				return err
 			}
-		}
-		if s.HostNetworkOnly && s.HostNetwork && s.Pod {
-			// hostNet-only local runs benchmark the host-network pair.
-			s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(map[string]string{"role": hostNetClientRole}).String())
-			if err != nil {
-				return err
+			if s.HostNetworkOnly {
+				// hostNet-only local runs benchmark the host-network pair.
+				s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(map[string]string{"role": hostNetClientRole}).String())
+				if err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1322,9 +1368,9 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			}
 		}
 	}
-	// Only create regular server pods if not in HostNetworkOnly mode; NodeLocal always
-	// creates the pod-network pair (host-network local runs use server-host above).
-	if !s.HostNetworkOnly || s.NodeLocal {
+	// Only create the pod-network server when pod-network benchmarks can run;
+	// HostNetworkOnly uses the host-network server deployed above.
+	if !s.HostNetworkOnly {
 		if s.Pod {
 			s.Server, err = deployDeployment(client, sdp)
 			if err != nil {
@@ -1336,9 +1382,9 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			}
 			if !s.NodeLocal {
 				s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdpAcross.Labels).String())
-			}
-			if err != nil {
-				return err
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if s.VM {
