@@ -47,6 +47,7 @@ type PerfScenarios struct {
 	Privileged            bool
 	Annotations           map[string]string
 	Labels                map[string]string
+	RuntimeClass          string
 	Configs               []Config
 	Pod                   bool
 	VM                    bool

@@ -114,6 +114,7 @@ Flags:
       --privileged                Run pods with privileged security context
       --annotation stringArray    Add KEY=VALUE annotation to benchmark pods and VMIs (repeatable)
       --label stringArray         Add KEY=VALUE label to benchmark pods and VMIs (repeatable)
+      --runtime-class string      RuntimeClass for benchmark pods
   -h, --help                      help for k8s-netperf
 ```
 
@@ -134,5 +135,7 @@ Flags:
 - `--ib-write-bw $NIC:$GID` will enable the ib-write-bw load driver for any stream UDP_STREAM tests. ib_write_bw doesn't have CRR test-type.
 - `--annotation KEY=VALUE` adds an annotation to every benchmark pod template and VMI. Repeat the option to stack multiple annotations; values may contain `=`. Empty, malformed, duplicate, and k8s-netperf-managed keys (Istio and network configuration annotations) are rejected before workloads are created.
 - `--label KEY=VALUE` adds a label to every benchmark pod template and VMI. Repeat the option to stack multiple labels. Keys and values must be valid Kubernetes labels; empty, malformed, or duplicate labels are rejected. The `app` and `role` labels are managed by k8s-netperf for workload and service selection and cannot be supplied.
+- `--runtime-class NAME` sets `spec.runtimeClassName` on benchmark pod-network workloads (e.g., `kata`). It requires pod execution and is rejected with `--pod=false` or `--hostNet`. Host-network workloads always use the cluster's default runtime.
+- Deployment readiness is bounded by an 11-minute timeout; failures such as an unavailable RuntimeClass or unschedulable workload abort the run with the deployment condition reason and message.
 
 > *Note: With OpenShift, we attempt to discover the OpenShift route. If that route is not reachable, it might be required to `port-forward` the service and pass that via the `--prom` option.*

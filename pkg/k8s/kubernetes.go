@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -46,6 +47,7 @@ type DeploymentParams struct {
 	Annotations        map[string]string
 	WorkloadLabels     map[string]string
 	ResourceRequests   corev1.ResourceList
+	RuntimeClass       string
 }
 
 // ServiceParams describes the service specific details
@@ -116,6 +118,7 @@ const SriovPolicyName = "sriov-netperf-policy"
 const sriovOperatorNamespace = "openshift-sriov-network-operator"
 const MacvlanNadName = "macvlan-netperf"
 const netperfNamespaceLabel = "k8s-netperf"
+const deploymentReadyTimeout = 11 * time.Minute
 
 // ValidateBridgeNetwork validates that the specified bridge namespace and NetworkAttachmentDefinition exist
 func ValidateBridgeNetwork(client *kubernetes.Clientset, dyn dynamic.Interface, bridgeNetwork, bridgeNamespace string) error {
@@ -720,6 +723,9 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			Annotations:        s.Annotations,
 			WorkloadLabels:     s.Labels,
 		}
+		if !cdp.HostNetwork {
+			cdp.RuntimeClass = s.RuntimeClass
+		}
 
 		cdp.NodeAffinity = corev1.NodeAffinity{
 			RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
@@ -733,6 +739,42 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdp.Labels).String())
 		if err != nil {
 			return err
+		}
+		if s.HostNetwork {
+			// Host-network client for external-server runs with host-network
+			// scenarios; co-located with the pod-network client so node metrics
+			// describe the same worker.
+			cdpHost := DeploymentParams{
+				Name:           "client-host",
+				Namespace:      "netperf",
+				Replicas:       1,
+				HostNetwork:    true,
+				Image:          benchmarkImage(s),
+				Labels:         map[string]string{"role": hostNetClientRole},
+				Commands:       [][]string{{"/bin/bash", "-c", "sleep 10000000"}},
+				Port:           NetperfServerCtlPort,
+				Compute:        s.Compute,
+				Privileged:     s.Privileged,
+				Annotations:    s.Annotations,
+				WorkloadLabels: s.Labels,
+			}
+			cdpHost.NodeAffinity = corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
+			}
+			cdpHost.PodAffinity = corev1.PodAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+					LabelSelector: &metav1.LabelSelector{
+						MatchExpressions: []metav1.LabelSelectorRequirement{
+							{Key: "role", Operator: metav1.LabelSelectorOpIn, Values: []string{clientRole}},
+						},
+					},
+					TopologyKey: "kubernetes.io/hostname",
+				}},
+			}
+			s.ClientHost, err = deployDeployment(client, cdpHost)
+			if err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -784,6 +826,17 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		},
 	}
 
+	hostClientRoleAffinity := []corev1.PodAffinityTerm{
+		{
+			LabelSelector: &metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "role", Operator: metav1.LabelSelectorOpIn, Values: []string{hostNetClientRole}},
+				},
+			},
+			TopologyKey: "kubernetes.io/hostname",
+		},
+	}
+
 	if s.NodeLocal {
 		//  Create Netperf client on the same node as the server.
 		networkAnnotations := make(map[string]string)
@@ -801,7 +854,6 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			Name:               "client",
 			Namespace:          "netperf",
 			Replicas:           1,
-			HostNetwork:        s.HostNetwork,
 			Image:              benchmarkImage(s),
 			Labels:             map[string]string{"role": clientRole},
 			Commands:           [][]string{{"/bin/bash", "-c", "sleep 10000000"}},
@@ -813,6 +865,11 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			Annotations:        s.Annotations,
 			WorkloadLabels:     s.Labels,
 		}
+		// The local pair is always pod-network so the pod-network scenario keeps its
+		// runtime class; host-network local runs use the separate client-host/server-host pair.
+		if !cdp.HostNetwork {
+			cdp.RuntimeClass = s.RuntimeClass
+		}
 		if z != "" && numNodes > 1 {
 			cdp.NodeAffinity = corev1.NodeAffinity{
 				PreferredDuringSchedulingIgnoredDuringExecution: zoneNodeSelectorExpression(*client, z, "client"),
@@ -822,15 +879,57 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		cdp.NodeAffinity = corev1.NodeAffinity{
 			RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
 		}
-		if s.Pod {
+		if s.Pod && !s.HostNetworkOnly {
+			// HostNet-only local runs benchmark only the host-network pair, so the
+			// pod-network client is not deployed and its node info is not collected.
 			s.Client, err = deployDeployment(client, cdp)
 			if err != nil {
 				return err
 			}
+			s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdp.Labels).String())
+			if err != nil {
+				return err
+			}
 		}
-		s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdp.Labels).String())
-		if err != nil {
-			return err
+		if s.HostNetwork && s.Pod {
+			// Local host-network pair on the cluster default runtime; the host server
+			// co-locates with it via sdpHost's affinity below.
+			cdpHost := DeploymentParams{
+				Name:           "client-host",
+				Namespace:      "netperf",
+				Replicas:       1,
+				HostNetwork:    true,
+				Image:          benchmarkImage(s),
+				Labels:         map[string]string{"role": hostNetClientRole},
+				Commands:       [][]string{{"/bin/bash", "-c", "sleep 10000000"}},
+				Port:           NetperfServerCtlPort,
+				Compute:        s.Compute,
+				Privileged:     s.Privileged,
+				Annotations:    s.Annotations,
+				WorkloadLabels: s.Labels,
+			}
+			cdpHost.NodeAffinity = corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: workerNodeSelectorExpression,
+			}
+			if !s.HostNetworkOnly {
+				// Co-locate with the pod-network pair so both local scenarios run on
+				// one worker and node metrics describe the same node. HostNet-only
+				// runs deploy no pod-network client to anchor this affinity.
+				cdpHost.PodAffinity = corev1.PodAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: clientRoleAffinity,
+				}
+			}
+			s.ClientHost, err = deployDeployment(client, cdpHost)
+			if err != nil {
+				return err
+			}
+			if s.HostNetworkOnly {
+				// hostNet-only local runs benchmark the host-network pair.
+				s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(map[string]string{"role": hostNetClientRole}).String())
+				if err != nil {
+					return err
+				}
+			}
 		}
 	}
 
@@ -995,6 +1094,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		Privileged:         s.Privileged,
 		Annotations:        s.Annotations,
 		WorkloadLabels:     s.Labels,
+		RuntimeClass:       s.RuntimeClass,
 	}
 	cdpAcross.PodAntiAffinity = corev1.PodAntiAffinity{
 		RequiredDuringSchedulingIgnoredDuringExecution: clientRoleAffinity,
@@ -1043,7 +1143,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 	}
 
 	if ncount > 1 {
-		if s.HostNetwork {
+		if s.HostNetwork && !s.NodeLocal {
 			cdpHostAcross.NodeAffinity = corev1.NodeAffinity{
 				PreferredDuringSchedulingIgnoredDuringExecution: zoneNodeSelectorExpression(*client, z, "client"),
 				RequiredDuringSchedulingIgnoredDuringExecution:  workerNodeSelectorExpression,
@@ -1177,10 +1277,15 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		sdp.PodAffinity = corev1.PodAffinity{
 			RequiredDuringSchedulingIgnoredDuringExecution: clientRoleAffinity,
 		}
-		// For local mode with hostNet, use host network on the regular server
 		if s.HostNetwork {
-			sdp.HostNetwork = true
+			// Local host-network pair: co-locate the host server with the host client.
+			sdpHost.PodAffinity = corev1.PodAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: hostClientRoleAffinity,
+			}
 		}
+	}
+	if !sdp.HostNetwork {
+		sdp.RuntimeClass = s.RuntimeClass
 	}
 	if z != "" {
 		var affinity corev1.NodeAffinity
@@ -1244,7 +1349,7 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 		}
 		sdpHost.PodAntiAffinity = antiAffinity
 	}
-	if ncount > 1 {
+	if ncount > 1 || s.NodeLocal {
 		if s.Pod {
 			if s.HostNetwork {
 				s.ServerHost, err = deployDeployment(client, sdpHost)
@@ -1263,8 +1368,9 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			}
 		}
 	}
-	// Only create regular server pods if not in HostNetworkOnly mode (unless NodeLocal where we use regular pods with hostNetwork)
-	if !s.HostNetworkOnly || s.NodeLocal {
+	// Only create the pod-network server when pod-network benchmarks can run;
+	// HostNetworkOnly uses the host-network server deployed above.
+	if !s.HostNetworkOnly {
 		if s.Pod {
 			s.Server, err = deployDeployment(client, sdp)
 			if err != nil {
@@ -1276,9 +1382,9 @@ func BuildSUT(client *kubernetes.Clientset, s *config.PerfScenarios) error {
 			}
 			if !s.NodeLocal {
 				s.ClientNodeInfo, err = GetPodNodeInfo(client, labels.Set(cdpAcross.Labels).String())
-			}
-			if err != nil {
-				return err
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if s.VM {
@@ -1592,27 +1698,81 @@ func pullPolicyOverrides(pods corev1.PodList, dp DeploymentParams) []string {
 	return overrides
 }
 
-// WaitForReady accepts the client and deployment params to determine which pods to watch.
-// It will return a bool based on if the pods ever become ready before we move on.
-func WaitForReady(c *kubernetes.Clientset, dp DeploymentParams) (bool, error) {
+// WaitForReady waits for a Deployment to have a ready replica or report a failure.
+func WaitForReady(c kubernetes.Interface, dp DeploymentParams) (bool, error) {
 	log.Infof("⏰ Checking for %s Pods to become ready...", dp.Name)
-	dw, err := c.AppsV1().Deployments(dp.Namespace).Watch(context.TODO(), metav1.ListOptions{})
+	ctx, cancel := context.WithTimeout(context.Background(), deploymentReadyTimeout)
+	defer cancel()
+
+	deployments := c.AppsV1().Deployments(dp.Namespace)
+	deployment, err := deployments.Get(ctx, dp.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	if err := deploymentFailureError(deployment, dp); err != nil {
+		return false, err
+	}
+	if deployment.Status.ReadyReplicas == 1 {
+		return true, nil
+	}
+
+	dw, err := deployments.Watch(ctx, metav1.ListOptions{
+		FieldSelector:   "metadata.name=" + dp.Name,
+		ResourceVersion: deployment.ResourceVersion,
+	})
 	if err != nil {
 		return false, err
 	}
 	defer dw.Stop()
-	for event := range dw.ResultChan() {
-		d, ok := event.Object.(*appsv1.Deployment)
-		if !ok {
-			log.Error("❌ Issue with the Deployment")
-		}
-		if d.Name == dp.Name {
+	for {
+		select {
+		case <-ctx.Done():
+			return false, deploymentReadyTimeoutError(dp)
+		case event, ok := <-dw.ResultChan():
+			if !ok {
+				return false, fmt.Errorf("deployment watch closed before deployment %q became ready", dp.Name)
+			}
+			if event.Type == watch.Error {
+				return false, fmt.Errorf("watching deployment %q: %w", dp.Name, apierrors.FromObject(event.Object))
+			}
+			if event.Type == watch.Deleted {
+				return false, fmt.Errorf("deployment %q in namespace %q was deleted before becoming ready", dp.Name, dp.Namespace)
+			}
+			d, ok := event.Object.(*appsv1.Deployment)
+			if !ok {
+				log.Error("❌ Issue with the Deployment")
+				continue
+			}
+			if d.Name != dp.Name {
+				continue
+			}
+			if err := deploymentFailureError(d, dp); err != nil {
+				return false, err
+			}
 			if d.Status.ReadyReplicas == 1 {
 				return true, nil
 			}
 		}
 	}
-	return false, fmt.Errorf("❌ Deployment had issues")
+}
+
+func deploymentReadyTimeoutError(dp DeploymentParams) error {
+	return fmt.Errorf("timed out waiting %s for deployment %q in namespace %q to become ready with image %q; inspect pod events for image pull failures", deploymentReadyTimeout, dp.Name, dp.Namespace, dp.Image)
+}
+
+func deploymentFailureError(d *appsv1.Deployment, dp DeploymentParams) error {
+	for _, condition := range d.Status.Conditions {
+		switch {
+		case condition.Type == appsv1.DeploymentReplicaFailure && condition.Status == corev1.ConditionTrue:
+			if dp.RuntimeClass != "" && strings.Contains(strings.ToLower(condition.Message), "runtimeclass") {
+				return fmt.Errorf("deployment %q failed to create pod workload with runtime class %q (%s): %s", d.Name, dp.RuntimeClass, condition.Reason, condition.Message)
+			}
+			return fmt.Errorf("deployment %q failed to create pods (%s): %s", d.Name, condition.Reason, condition.Message)
+		case condition.Type == appsv1.DeploymentProgressing && condition.Status == corev1.ConditionFalse:
+			return fmt.Errorf("deployment %q did not become ready (%s): %s; workload may be unschedulable", d.Name, condition.Reason, condition.Message)
+		}
+	}
+	return nil
 }
 
 func areNodesLabeled(c *kubernetes.Clientset) bool {
@@ -1899,6 +2059,7 @@ func newDeployment(dp DeploymentParams) *appsv1.Deployment {
 					TerminationGracePeriodSeconds: ptr.To(int64(1)),
 					ServiceAccountName:            sa,
 					HostNetwork:                   dp.HostNetwork,
+					RuntimeClassName:              deploymentRuntimeClassName(dp),
 					Containers:                    cmdContainers,
 					Affinity: &corev1.Affinity{
 						NodeAffinity:    &dp.NodeAffinity,
@@ -1923,6 +2084,23 @@ func mergeLabels(managed, custom map[string]string) map[string]string {
 		labels[key] = value
 	}
 	return labels
+}
+
+func runtimeClassName(name string) *string {
+	if name == "" {
+		return nil
+	}
+	return &name
+}
+
+// deploymentRuntimeClassName applies runtime classes only to pod-network workloads.
+// BuildSUT keeps host-network DeploymentParams free of a runtime class; this guard also
+// protects callers that construct DeploymentParams directly.
+func deploymentRuntimeClassName(dp DeploymentParams) *string {
+	if dp.HostNetwork {
+		return nil
+	}
+	return runtimeClassName(dp.RuntimeClass)
 }
 
 // GetPodNodeInfo collects the node information for a node running a pod with a specific label
