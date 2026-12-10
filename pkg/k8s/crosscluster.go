@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/cloud-bulldozer/k8s-netperf/pkg/config"
@@ -282,33 +280,6 @@ func deploymentFailure(d *appsv1.Deployment) error {
 		}
 	}
 	return nil
-}
-
-// podWaitingReasons summarizes why the pods of dp are not ready, for error messages.
-func podWaitingReasons(c kubernetes.Interface, dp DeploymentParams) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	pods, err := c.CoreV1().Pods(dp.Namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.Set(dp.Labels).String()})
-	if err != nil || len(pods.Items) == 0 {
-		return ""
-	}
-	var reasons []string
-	for _, pod := range pods.Items {
-		var details []string
-		for _, cond := range pod.Status.Conditions {
-			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
-				details = append(details, fmt.Sprintf("%s: %s", cond.Reason, cond.Message))
-			}
-		}
-		for _, cs := range pod.Status.ContainerStatuses {
-			if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
-				details = append(details, fmt.Sprintf("%s: %s", cs.State.Waiting.Reason, cs.State.Waiting.Message))
-			}
-		}
-		reasons = append(reasons, fmt.Sprintf("%s %s [%s]", pod.Name, pod.Status.Phase, strings.Join(details, "; ")))
-	}
-	sort.Strings(reasons)
-	return "; pods: " + strings.Join(reasons, ", ")
 }
 
 // waitForDeploymentReady polls until a replica is ready, a failure condition appears, ctx ends or crossClusterReadyTimeout passes.
