@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -169,7 +170,7 @@ func TestDeployDeploymentRejectsOldReplicaOfPinnedTemplate(t *testing.T) {
 	d := rolledOut(dp)
 	d.Spec.Paused = true
 	d.Status.UpdatedReplicas = 0
-	pods, err := deployDeployment(readOnlyClientset(t, d, readyPod("server-old", DefaultImage)), dp)
+	pods, err := deployDeployment(readOnlyClientset(t, d, readyPod("server-old", DefaultImage)), dp, time.Minute)
 	if err == nil {
 		t.Fatalf("deployDeployment() reused the deployment and returned %d pods, want an error", len(pods.Items))
 	}
@@ -229,7 +230,7 @@ func TestDeployDeploymentWarnsAboutRewrittenImage(t *testing.T) {
 	dp := computeReuseParams(nil)
 	dp.Image = pinnedTestImage
 	cs, api := computeFreshClientset(t, readyPod("server-mirrored", "mirror.example.com/k8s-netperf@sha256:0123"))
-	if _, err := deployDeployment(cs, dp); err != nil {
+	if _, err := deployDeployment(cs, dp, time.Minute); err != nil {
 		t.Fatalf("deployDeployment() error = %v, want the new pods used", err)
 	}
 	if api.created == nil {
@@ -256,7 +257,7 @@ func TestDeployDeploymentReportsForcedPullPolicy(t *testing.T) {
 	dp := reuseParams(pinnedTestImage)
 	forced := readyPod("server-forced", pinnedTestImage, corev1.Container{Name: "istio-proxy", Image: "docker.io/istio/proxyv2:1.24", ImagePullPolicy: corev1.PullAlways})
 	forced.Spec.Containers[0].ImagePullPolicy = corev1.PullAlways
-	pods, err := deployDeployment(readOnlyClientset(t, rolledOut(dp), forced), dp)
+	pods, err := deployDeployment(readOnlyClientset(t, rolledOut(dp), forced), dp, time.Minute)
 	if err != nil {
 		t.Fatalf("deployDeployment() error = %v, want reuse", err)
 	}
@@ -271,7 +272,7 @@ func TestDeployDeploymentReportsForcedPullPolicy(t *testing.T) {
 func TestDeployDeploymentWarnsNothingForMatchingPolicy(t *testing.T) {
 	warnings := captureWarnings(t)
 	dp := reuseParams(pinnedTestImage)
-	if _, err := deployDeployment(readOnlyClientset(t, rolledOut(dp), readyPod("server-new", pinnedTestImage)), dp); err != nil {
+	if _, err := deployDeployment(readOnlyClientset(t, rolledOut(dp), readyPod("server-new", pinnedTestImage)), dp, time.Minute); err != nil {
 		t.Fatalf("deployDeployment() error = %v, want reuse", err)
 	}
 	if len(*warnings) != 0 {
@@ -281,7 +282,7 @@ func TestDeployDeploymentWarnsNothingForMatchingPolicy(t *testing.T) {
 
 func TestDeployDeploymentReusesFinishedRollout(t *testing.T) {
 	dp := reuseParams(pinnedTestImage)
-	pods, err := deployDeployment(readOnlyClientset(t, rolledOut(dp), readyPod("server-new", pinnedTestImage)), dp)
+	pods, err := deployDeployment(readOnlyClientset(t, rolledOut(dp), readyPod("server-new", pinnedTestImage)), dp, time.Minute)
 	if err != nil {
 		t.Fatalf("deployDeployment() error = %v, want reuse", err)
 	}
