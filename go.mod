@@ -1,6 +1,6 @@
 module github.com/cloud-bulldozer/k8s-netperf
 
-go 1.25.0
+go 1.27.0
 
 require (
 	github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794

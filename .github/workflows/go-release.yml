@@ -7,7 +7,7 @@ on:
 
 env:
   CONTAINER_REGISTRY: ${{ github.repository_owner == 'cloud-bulldozer' && 'quay.io' }}
-  GO_VER: 1.25
+  GO_VER: 1.27
 
 jobs:
   build-binaries:
@@ -24,6 +24,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VER }}
+          check-latest: true
         id: go
 
       - name: Run GoReleaser

@@ -15,14 +15,15 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v7
       with:
-        go-version: 1.25
+        go-version: 1.27
+        check-latest: true
 
     - uses: actions/checkout@v7
 
     - name: Install golangci-lint
       uses: golangci/golangci-lint-action@v9
       with:
-        version: v2.12.2
+        version: v2.15.0
         install-only: true
 
     - name: Run Go verification
