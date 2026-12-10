@@ -10,6 +10,7 @@ on:
     branches: [ main ]
     paths:
       - "containers/**" # Trigger only when Dockerfile changes in a pull request
+      - ".github/workflows/build-container.yml"
 
 env:
   CONTAINER_REGISTRY: ${{ 'quay.io' }}
@@ -31,7 +32,7 @@ jobs:
       - name: Setup QEMU & Install Dependecies
         run: |
           sudo apt-get update -y
-          sudo apt-get install qemu-user-static fuse-overlayfs -y
+          sudo apt-get install qemu-user-binfmt fuse-overlayfs -y
           sudo apt-get install podman -y
         if: runner.os == 'Linux'
 
